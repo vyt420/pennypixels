@@ -107,14 +107,19 @@ export default function PixelGrid() {
     for (let y=0; y<=GRID_SIZE; y+=step) { ctx.beginPath(); ctx.moveTo(0,align(y)); ctx.lineTo(GRID_SIZE,align(y)); ctx.stroke(); }
 
     // PERFECT border as filled bars (no stroke alignment issues)
-    const px = 1/scale;
+    // PERFECT border drawn *outside* the grid (no overlap with edge pixels)
+    const px = 1 / scale;
     ctx.fillStyle = '#000';
-    // top, bottom
-    ctx.fillRect(0, 0, GRID_SIZE, px);
-    ctx.fillRect(0, GRID_SIZE - px, GRID_SIZE, px);
-    // left, right
-    ctx.fillRect(0, 0, px, GRID_SIZE);
-    ctx.fillRect(GRID_SIZE - px, 0, px, GRID_SIZE);
+
+    // top (just above 0)
+    ctx.fillRect(0, -px, GRID_SIZE, px);
+    // bottom (just below GRID_SIZE)
+    ctx.fillRect(0, GRID_SIZE, GRID_SIZE, px);
+    // left (just left of 0)
+    ctx.fillRect(-px, 0, px, GRID_SIZE);
+    // right (just right of GRID_SIZE)
+    ctx.fillRect(GRID_SIZE, 0, px, GRID_SIZE);
+
     
     // drawings
     for (const d of drawings) {
