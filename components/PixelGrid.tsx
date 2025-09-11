@@ -1,24 +1,22 @@
-\"use client\";
+'use client';
 import { useEffect, useRef } from 'react';
 
 /**
- * Canvas-based grid renderer to avoid black seam artifacts during CSS-transform scaling.
- * - Renders grid + drawings on an HTMLCanvasElement at devicePixelRatio.
- * - Smooth zoom-to-cursor, drag pan, pinch zoom (no inertia).
- * - Center button fits full 4583x4583 into the viewport.
- * - Crisp lines via 0.5-pixel alignment and DPR scaling.
+ * Canvas-based grid renderer (no seam lines), no inertia, snap-to-target to avoid bounce.
+ * - Smooth zoom-to-cursor, drag pan, pinch zoom.
+ * - Center button fits full 4583×4583 into viewport.
+ * - Lines aligned to device pixels for crisp look.
  */
 
 type Rect = { x:number; y:number; w:number; h:number; color:string; label?:string };
 
 const clamp = (v:number, min:number, max:number)=> Math.max(min, Math.min(max, v));
-const lerp  = (a:number,b:number,t:number)=> a + (b-a)*t;
 
 export default function PixelGrid() {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef    = useRef<HTMLCanvasElement>(null);
 
-  // state (target = where we want to be; view = what is drawn for smoothness)
+  // target = where we want to be; view = what we draw (for smoothing)
   const target = useRef({ x: 0, y: 0, scale: 0.18 });
   const view   = useRef({ x: 0, y: 0, scale: 0.18 });
 
@@ -35,6 +33,7 @@ export default function PixelGrid() {
   const MIN_SCALE = 0.05;
   const MAX_SCALE = 8;
 
+  // Demo drawings (aligned to whole-number coords)
   const drawings: Rect[] = [
     { x: 200,  y: 300,  w: 220, h: 140, color: '#fde68a', label: 'Ad spot' },
     { x: 1200, y: 900,  w: 180, h: 180, color: '#bfdbfe', label: '#1024' },
@@ -43,7 +42,7 @@ export default function PixelGrid() {
     { x: 3800, y: 2200, w: 240, h: 200, color: '#ddd6fe', label: 'Hot' },
   ];
 
-  // Fit and center entire grid in viewport
+  // Fit & center entire grid in current viewport
   const centerToFit = () => {
     const cont = containerRef.current;
     if (!cont) return;
@@ -55,9 +54,13 @@ export default function PixelGrid() {
     target.current.scale = scale;
     target.current.x = x;
     target.current.y = y;
+    // snap immediately to avoid visible bounce
+    view.current.scale = scale;
+    view.current.x = x;
+    view.current.y = y;
   };
 
-  // Resize canvas to container (with DPR) and redraw
+  // Size canvas to container using DPR
   const resizeCanvas = () => {
     const canvas = canvasRef.current;
     const cont   = containerRef.current;
@@ -70,30 +73,36 @@ export default function PixelGrid() {
     canvas.style.height = `${h}px`;
   };
 
-  // Smooth draw loop
+  // Draw loop
   useEffect(() => {
     let raf = 0;
+    const EPS = 0.001; // snap threshold to kill tiny bounces
+
     const draw = () => {
       const canvas = canvasRef.current;
       const cont   = containerRef.current;
       if (!canvas || !cont) { raf = requestAnimationFrame(draw); return; }
 
-      // smooth interpolation
-      view.current.x     = lerp(view.current.x,     target.current.x,     0.25);
-      view.current.y     = lerp(view.current.y,     target.current.y,     0.25);
-      view.current.scale = lerp(view.current.scale, target.current.scale, 0.20);
+      // interpolate a bit, then snap when very close so it stops
+      const nx = view.current.x + (target.current.x - view.current.x) * 0.25;
+      const ny = view.current.y + (target.current.y - view.current.y) * 0.25;
+      const ns = view.current.scale + (target.current.scale - view.current.scale) * 0.2;
+
+      view.current.x = Math.abs(nx - target.current.x) < EPS ? target.current.x : nx;
+      view.current.y = Math.abs(ny - target.current.y) < EPS ? target.current.y : ny;
+      view.current.scale = Math.abs(ns - target.current.scale) < EPS ? target.current.scale : ns;
 
       const dpr = Math.max(1, window.devicePixelRatio || 1);
       const ctx = canvas.getContext('2d')!;
       const { clientWidth: vw, clientHeight: vh } = cont;
 
-      // prepare canvas
       ctx.setTransform(1,0,0,1,0,0);
       ctx.clearRect(0,0,canvas.width,canvas.height);
       ctx.scale(dpr, dpr);
+      ctx.imageSmoothingEnabled = false;
 
       // background
-      ctx.fillStyle = '#f8fafc'; // neutral-50
+      ctx.fillStyle = '#f8fafc';
       ctx.fillRect(0, 0, vw, vh);
 
       // world transform
@@ -101,32 +110,29 @@ export default function PixelGrid() {
       ctx.translate(view.current.x, view.current.y);
       ctx.scale(view.current.scale, view.current.scale);
 
-      // grid background (draw lines at scale-aware intervals)
+      // grid
       const scale = view.current.scale;
-      let step = 10; // world units
+      let step = 10; // world units between grid lines
       if (scale < 0.25) step = 50;
       if (scale < 0.12) step = 100;
       if (scale > 1.5)  step = 10;
 
-      // fill grid background
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, GRID_SIZE, GRID_SIZE);
 
-      // crisp strokes
-      ctx.lineWidth = 1 / scale; // 1 CSS px at current zoom
+      // align strokes to pixel grid to avoid blur/shimmer
+      const align = (v:number) => Math.round(v) + 0.5;
+      ctx.lineWidth = 1 / scale;           // 1 CSS px
       ctx.strokeStyle = 'rgba(0,0,0,0.08)';
 
-      // align to pixel grid to avoid blurry lines
-      const align = (v:number) => Math.round(v) + 0.5;
-
-      // vertical lines
+      // verticals
       for (let x = 0; x <= GRID_SIZE; x += step) {
         ctx.beginPath();
         ctx.moveTo(align(x), 0);
         ctx.lineTo(align(x), GRID_SIZE);
         ctx.stroke();
       }
-      // horizontal lines
+      // horizontals
       for (let y = 0; y <= GRID_SIZE; y += step) {
         ctx.beginPath();
         ctx.moveTo(0, align(y));
@@ -134,40 +140,48 @@ export default function PixelGrid() {
         ctx.stroke();
       }
 
-      // border around entire grid
-      ctx.strokeStyle = '#000000';
+      // black border around full grid
+      ctx.strokeStyle = '#000';
       ctx.lineWidth = 2 / scale;
       ctx.strokeRect(align(0), align(0), GRID_SIZE, GRID_SIZE);
 
-      // drawings
+      // drawings (aligned to whole coords)
       for (const d of drawings) {
+        const x = Math.round(d.x);
+        const y = Math.round(d.y);
+        const w = Math.round(d.w);
+        const h = Math.round(d.h);
+
         ctx.fillStyle = d.color;
         ctx.strokeStyle = 'rgba(0,0,0,0.15)';
         ctx.lineWidth = 1 / scale;
         ctx.beginPath();
-        ctx.rect(d.x, d.y, d.w, d.h);
+        ctx.rect(x, y, w, h);
         ctx.fill();
         ctx.stroke();
+
         if (d.label) {
           const pad = 2 / scale;
-          ctx.fillStyle = 'rgba(255,255,255,0.8)';
-          ctx.strokeStyle = 'transparent';
+          ctx.fillStyle = 'rgba(255,255,255,0.85)';
           ctx.font = `${Math.max(10 / scale, 8)}px system-ui, -apple-system, Segoe UI, Roboto`;
-          ctx.fillRect(d.x + pad, d.y + pad, ctx.measureText(d.label).width + 6/scale, 14/scale);
+          const textW = ctx.measureText(d.label).width;
+          const boxW = textW + 6 / scale;
+          const boxH = 14 / scale;
+          ctx.fillRect(x + pad, y + pad, boxW, boxH);
           ctx.fillStyle = '#374151';
-          ctx.fillText(d.label, d.x + pad + 3/scale, d.y + pad + 11/scale);
+          ctx.fillText(d.label, x + pad + 3 / scale, y + pad + boxH - 4 / scale);
         }
       }
 
       ctx.restore();
-
       raf = requestAnimationFrame(draw);
     };
+
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  // On mount & on resize: size canvas and center
+  // mount & resize
   useEffect(() => {
     resizeCanvas();
     centerToFit();
@@ -188,9 +202,12 @@ export default function PixelGrid() {
       const rect = cont.getBoundingClientRect();
       const cx = e.clientX - rect.left;
       const cy = e.clientY - rect.top;
+
       const old = target.current.scale;
       const factor = Math.exp((-e.deltaY / 100) * 0.2);
       const next = clamp(old * factor, MIN_SCALE, MAX_SCALE);
+
+      // keep cursor-centered zoom
       const worldX = (cx - target.current.x) / old;
       const worldY = (cy - target.current.y) / old;
       target.current.scale = next;
@@ -216,10 +233,11 @@ export default function PixelGrid() {
   };
   const endDrag = () => (dragging.current = false);
 
-  // Touch/pointer (pan + pinch)
+  // Touch/pointer pan + pinch
   useEffect(() => {
     const cont = containerRef.current!;
     cont.style.touchAction = 'none';
+
     const onDown = (e: PointerEvent) => {
       (e.target as Element).setPointerCapture?.(e.pointerId);
       pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -237,6 +255,7 @@ export default function PixelGrid() {
         pinchStart.current = { dist, cx, cy, scale: target.current.scale };
       }
     };
+
     const onMove = (e: PointerEvent) => {
       if (!pointers.current.has(e.pointerId)) return;
       pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -254,8 +273,11 @@ export default function PixelGrid() {
         const rect = cont.getBoundingClientRect();
         const cx = ((pts[0].x + pts[1].x) / 2) - rect.left;
         const cy = ((pts[0].y + pts[1].y) / 2) - rect.top;
+
         const old = target.current.scale;
         const next = clamp(pinchStart.current.scale * (dist / pinchStart.current.dist), MIN_SCALE, MAX_SCALE);
+
+        // keep pinch-center anchored
         const worldX = (cx - target.current.x) / old;
         const worldY = (cy - target.current.y) / old;
         target.current.scale = next;
@@ -263,11 +285,13 @@ export default function PixelGrid() {
         target.current.y = cy - worldY * next;
       }
     };
+
     const onUp = (e: PointerEvent) => {
       pointers.current.delete(e.pointerId);
       if (pointers.current.size < 2) pinchStart.current = null;
       dragging.current = false;
     };
+
     cont.addEventListener('pointerdown', onDown);
     cont.addEventListener('pointermove', onMove);
     cont.addEventListener('pointerup', onUp);
@@ -306,8 +330,6 @@ export default function PixelGrid() {
       aria-label="Pixel grid viewport"
     >
       <canvas ref={canvasRef} className="absolute inset-0 block" />
-
-      {/* controls */}
       <div className="absolute right-3 bottom-3 flex gap-2">
         <button onClick={() => zoom(-1)} className="px-3 py-2 rounded-xl2 border shadow-sm bg-white">−</button>
         <button onClick={() => zoom(1)} className="px-3 py-2 rounded-xl2 border shadow-sm bg-white">+</button>
