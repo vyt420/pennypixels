@@ -9,27 +9,29 @@ export default function PixelGrid() {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef    = useRef<HTMLCanvasElement>(null);
 
-  // View state (no smoothing for pan)
+  // View (instant updates for pan; zoom easing only on wheel/buttons)
   const view = useRef({ x: 0, y: 0, scale: 0.18 });
 
-  // Wheel-zoom easing state
-  const easing = useRef<{ active: boolean; targetScale: number; anchorCx: number; anchorCy: number; worldX: number; worldY: number } | null>(null);
+  // Wheel-zoom easing
+  const easing = useRef<{ targetScale: number; cx: number; cy: number; worldX: number; worldY: number } | null>(null);
 
   // Drag
   const dragging  = useRef(false);
   const dragStart = useRef({ x: 0, y: 0 });
   const viewStart = useRef({ x: 0, y: 0 });
 
-  // Pinch
-  const pointers   = useRef<Map<number,{x:number;y:number}>>(new Map());
-  const pinchStart = useRef<{ dist:number; cx:number; cy:number; scale:number } | null>(null);
+  // Pinch (lock anchor at gesture start)
+  const pointers = useRef<Map<number, {x:number;y:number}>>(new Map());
+  const pinchRef = useRef<{
+    dist: number; cx: number; cy: number;
+    startScale: number; startX: number; startY: number;
+    worldX: number; worldY: number;
+  } | null>(null);
 
-  // Constants
   const GRID_SIZE = 4583;
   const MIN_SCALE = 0.05;
   const MAX_SCALE = 8;
 
-  // Demo blocks (integer-aligned)
   const drawings: Rect[] = [
     { x: 200,  y: 300,  w: 220, h: 140, color: '#fde68a', label: 'Ad spot' },
     { x: 1200, y: 900,  w: 180, h: 180, color: '#bfdbfe', label: '#1024' },
@@ -38,131 +40,104 @@ export default function PixelGrid() {
     { x: 3800, y: 2200, w: 240, h: 200, color: '#ddd6fe', label: 'Hot' },
   ];
 
-  // Fit & center whole grid
   const centerToFit = () => {
-    const cont = containerRef.current;
-    if (!cont) return;
-    const rect = cont.getBoundingClientRect();
-    const scale = clamp(Math.min(rect.width / GRID_SIZE, rect.height / GRID_SIZE), MIN_SCALE, MAX_SCALE);
-    const x = (rect.width  - GRID_SIZE * scale) / 2;
-    const y = (rect.height - GRID_SIZE * scale) / 2;
-    view.current = { x, y, scale };
-    easing.current = null; // cancel any easing
-    draw(); // render immediately
+    const cont = containerRef.current; if (!cont) return;
+    const r = cont.getBoundingClientRect();
+    const scale = clamp(Math.min(r.width / GRID_SIZE, r.height / GRID_SIZE), MIN_SCALE, MAX_SCALE);
+    view.current = {
+      x: (r.width  - GRID_SIZE * scale) / 2,
+      y: (r.height - GRID_SIZE * scale) / 2,
+      scale
+    };
+    easing.current = null;
+    draw();
   };
 
-  // Canvas sizing
   const resizeCanvas = () => {
-    const canvas = canvasRef.current, cont = containerRef.current;
-    if (!canvas || !cont) return;
+    const c = canvasRef.current, cont = containerRef.current; if (!c || !cont) return;
     const dpr = Math.max(1, window.devicePixelRatio || 1);
-    const { clientWidth: w, clientHeight: h } = cont;
-    canvas.width  = Math.floor(w * dpr);
-    canvas.height = Math.floor(h * dpr);
-    canvas.style.width  = `${w}px`;
-    canvas.style.height = `${h}px`;
+    const { clientWidth:w, clientHeight:h } = cont;
+    c.width = Math.floor(w*dpr); c.height = Math.floor(h*dpr);
+    c.style.width = `${w}px`; c.style.height = `${h}px`;
   };
 
-  // ===== Draw =====
+  // ------- DRAW ----------
   const draw = () => {
-    const canvas = canvasRef.current, cont = containerRef.current;
-    if (!canvas || !cont) return;
+    const c = canvasRef.current, cont = containerRef.current; if (!c || !cont) return;
     const dpr = Math.max(1, window.devicePixelRatio || 1);
-    const ctx = canvas.getContext('2d')!;
-    const { clientWidth: vw, clientHeight: vh } = cont;
+    const ctx = c.getContext('2d')!;
+    const { clientWidth:vw, clientHeight:vh } = cont;
 
-    // Apply easing for wheel zoom only
-    const ez = easing.current;
-    if (ez?.active) {
-      // ease scale toward target
-      const s = view.current.scale + (ez.targetScale - view.current.scale) * 0.25; // ease factor
-      // keep anchor stable as scale changes
+    // apply wheel easing
+    if (easing.current) {
+      const ez = easing.current;
+      const s  = view.current.scale + (ez.targetScale - view.current.scale) * 0.25;
       view.current.scale = s;
-      view.current.x = ez.anchorCx - ez.worldX * s;
-      view.current.y = ez.anchorCy - ez.worldY * s;
-
-      // stop when close enough
-      if (Math.abs(ez.targetScale - s) < 0.0005) {
-        view.current.scale = ez.targetScale;
-        view.current.x = ez.anchorCx - ez.worldX * ez.targetScale;
-        view.current.y = ez.anchorCy - ez.worldY * ez.targetScale;
-        easing.current = null;
-      }
+      view.current.x = ez.cx - ez.worldX * s;
+      view.current.y = ez.cy - ez.worldY * s;
+      if (Math.abs(ez.targetScale - s) < 0.0005) easing.current = null;
     }
 
     ctx.setTransform(1,0,0,1,0,0);
-    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.clearRect(0,0,c.width,c.height);
     ctx.scale(dpr, dpr);
     ctx.imageSmoothingEnabled = false;
 
     // backdrop
     ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(0, 0, vw, vh);
+    ctx.fillRect(0,0,vw,vh);
 
-    // world transform
+    // world
     ctx.save();
     ctx.translate(view.current.x, view.current.y);
     ctx.scale(view.current.scale, view.current.scale);
 
-    // grid base
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, GRID_SIZE, GRID_SIZE);
+    // base
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0,0,GRID_SIZE,GRID_SIZE);
 
-    // grid lines with variable density and pixel alignment
+    // grid lines (variable density)
     const scale = view.current.scale;
-    let step = 10;
-    if (scale < 0.25) step = 50;
-    if (scale < 0.12) step = 100;
+    let step = 10; if (scale < 0.25) step = 50; if (scale < 0.12) step = 100;
     const align = (v:number) => Math.round(v) + 0.5;
 
-    ctx.lineWidth = 1 / scale; // 1 CSS px
+    ctx.lineWidth = 1/scale;
     ctx.strokeStyle = 'rgba(0,0,0,0.08)';
+    for (let x=0; x<=GRID_SIZE; x+=step) { ctx.beginPath(); ctx.moveTo(align(x),0); ctx.lineTo(align(x),GRID_SIZE); ctx.stroke(); }
+    for (let y=0; y<=GRID_SIZE; y+=step) { ctx.beginPath(); ctx.moveTo(0,align(y)); ctx.lineTo(GRID_SIZE,align(y)); ctx.stroke(); }
 
-    for (let x = 0; x <= GRID_SIZE; x += step) {
-      ctx.beginPath();
-      ctx.moveTo(align(x), 0);
-      ctx.lineTo(align(x), GRID_SIZE);
-      ctx.stroke();
-    }
-    for (let y = 0; y <= GRID_SIZE; y += step) {
-      ctx.beginPath();
-      ctx.moveTo(0, align(y));
-      ctx.lineTo(GRID_SIZE, align(y));
-      ctx.stroke();
-    }
+    // PERFECT border as filled bars (no stroke alignment issues)
+    const px = 1/scale;
+    ctx.fillStyle = '#000';
+    // top, bottom
+    ctx.fillRect(0, 0, GRID_SIZE, px);
+    ctx.fillRect(0, GRID_SIZE - px, GRID_SIZE, px);
+    // left, right
+    ctx.fillRect(0, 0, px, GRID_SIZE);
+    ctx.fillRect(GRID_SIZE - px, 0, px, GRID_SIZE);
 
-    // pixel-perfect black border (exact edge)
-    ctx.strokeStyle = '#000';
-    ctx.lineWidth = 1 / scale;
-    ctx.strokeRect(0.5, 0.5, GRID_SIZE - 1, GRID_SIZE - 1);
-
-    // demo drawings (integer-aligned)
+    // drawings
     for (const d of drawings) {
       const x = Math.round(d.x), y = Math.round(d.y), w = Math.round(d.w), h = Math.round(d.h);
       ctx.fillStyle = d.color;
       ctx.strokeStyle = 'rgba(0,0,0,0.15)';
-      ctx.lineWidth = 1 / scale;
-      ctx.beginPath();
-      ctx.rect(x, y, w, h);
-      ctx.fill();
-      ctx.stroke();
-
+      ctx.lineWidth = 1/scale;
+      ctx.beginPath(); ctx.rect(x,y,w,h); ctx.fill(); ctx.stroke();
       if (d.label) {
-        const pad = 2 / scale;
+        const pad = 2/scale, boxH = 14/scale;
         ctx.fillStyle = 'rgba(255,255,255,0.85)';
-        ctx.font = `${Math.max(10 / scale, 8)}px system-ui, -apple-system, Segoe UI, Roboto`;
+        ctx.font = `${Math.max(10/scale,8)}px system-ui, -apple-system, Segoe UI, Roboto`;
         const textW = ctx.measureText(d.label).width;
-        const boxW = textW + 6 / scale, boxH = 14 / scale;
-        ctx.fillRect(x + pad, y + pad, boxW, boxH);
+        ctx.fillRect(x+pad, y+pad, textW + 6/scale, boxH);
         ctx.fillStyle = '#374151';
-        ctx.fillText(d.label, x + pad + 3 / scale, y + pad + boxH - 4 / scale);
+        ctx.fillText(d.label, x+pad+3/scale, y+pad+boxH-4/scale);
       }
     }
 
     ctx.restore();
   };
 
-  // rAF loop: redraw continuously (cheap on canvas)
+  // rAF loop
   useEffect(() => {
     let raf = 0;
     const loop = () => { draw(); raf = requestAnimationFrame(loop); };
@@ -172,8 +147,7 @@ export default function PixelGrid() {
 
   // mount & resize
   useEffect(() => {
-    resizeCanvas();
-    centerToFit();
+    resizeCanvas(); centerToFit();
     const onResize = () => { resizeCanvas(); centerToFit(); };
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize as any);
@@ -188,19 +162,13 @@ export default function PixelGrid() {
     const cont = containerRef.current!;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const rect = cont.getBoundingClientRect();
-      const cx = e.clientX - rect.left;
-      const cy = e.clientY - rect.top;
-
+      const r = cont.getBoundingClientRect();
+      const cx = e.clientX - r.left, cy = e.clientY - r.top;
       const old = view.current.scale;
-      const factor = Math.exp((-e.deltaY / 100) * 0.2);
-      const targetScale = clamp(old * factor, MIN_SCALE, MAX_SCALE);
-
-      // anchor: keep world point under cursor fixed during easing
+      const targetScale = clamp(old * Math.exp((-e.deltaY / 100) * 0.2), MIN_SCALE, MAX_SCALE);
       const worldX = (cx - view.current.x) / old;
       const worldY = (cy - view.current.y) / old;
-
-      easing.current = { active: true, targetScale, anchorCx: cx, anchorCy: cy, worldX, worldY };
+      easing.current = { targetScale, cx, cy, worldX, worldY };
     };
     cont.addEventListener('wheel', onWheel, { passive: false });
     return () => cont.removeEventListener('wheel', onWheel as any);
@@ -211,18 +179,16 @@ export default function PixelGrid() {
     dragging.current = true;
     dragStart.current = { x: e.clientX, y: e.clientY };
     viewStart.current  = { x: view.current.x, y: view.current.y };
-    easing.current = null; // stop zoom easing if panning
+    easing.current = null;
   };
   const onMouseMove = (e: React.MouseEvent) => {
     if (!dragging.current) return;
-    const dx = e.clientX - dragStart.current.x;
-    const dy = e.clientY - dragStart.current.y;
-    view.current.x = viewStart.current.x + dx;
-    view.current.y = viewStart.current.y + dy;
+    view.current.x = viewStart.current.x + (e.clientX - dragStart.current.x);
+    view.current.y = viewStart.current.y + (e.clientY - dragStart.current.y);
   };
   const endDrag = () => (dragging.current = false);
 
-  // Touch pan + pinch (pinch is instant)
+  // Touch/pinch with locked anchor (no flying)
   useEffect(() => {
     const cont = containerRef.current!;
     cont.style.touchAction = 'none';
@@ -230,54 +196,53 @@ export default function PixelGrid() {
     const onDown = (e: PointerEvent) => {
       (e.target as Element).setPointerCapture?.(e.pointerId);
       pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
       if (pointers.current.size === 1) {
         dragging.current = true;
         dragStart.current = { x: e.clientX, y: e.clientY };
         viewStart.current  = { x: view.current.x, y: view.current.y };
-        easing.current = null; // cancel easing if user starts dragging
+        easing.current = null;
       } else if (pointers.current.size === 2) {
         const pts = Array.from(pointers.current.values());
-        const dx = pts[1].x - pts[0].x;
-        const dy = pts[1].y - pts[0].y;
+        const dx = pts[1].x - pts[0].x, dy = pts[1].y - pts[0].y;
         const dist = Math.hypot(dx, dy);
-        const rect = cont.getBoundingClientRect();
-        const cx = (pts[0].x + pts[1].x) / 2 - rect.left;
-        const cy = (pts[0].y + pts[1].y) / 2 - rect.top;
-        pinchStart.current = { dist, cx, cy, scale: view.current.scale };
+        const r = cont.getBoundingClientRect();
+        const cx = (pts[0].x + pts[1].x)/2 - r.left;
+        const cy = (pts[0].y + pts[1].y)/2 - r.top;
+
+        const startScale = view.current.scale;
+        const startX = view.current.x, startY = view.current.y;
+        const worldX = (cx - startX) / startScale; // lock world point at start
+        const worldY = (cy - startY) / startScale;
+
+        pinchRef.current = { dist, cx, cy, startScale, startX, startY, worldX, worldY };
       }
     };
+
     const onMove = (e: PointerEvent) => {
       if (!pointers.current.has(e.pointerId)) return;
       pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
       if (pointers.current.size === 1 && dragging.current) {
-        const dx = e.clientX - dragStart.current.x;
-        const dy = e.clientY - dragStart.current.y;
-        view.current.x = viewStart.current.x + dx;
-        view.current.y = viewStart.current.y + dy;
-      } else if (pointers.current.size === 2 && pinchStart.current) {
+        view.current.x = viewStart.current.x + (e.clientX - dragStart.current.x);
+        view.current.y = viewStart.current.y + (e.clientY - dragStart.current.y);
+      } else if (pointers.current.size === 2 && pinchRef.current) {
         const pts = Array.from(pointers.current.values());
-        const dx = pts[1].x - pts[0].x;
-        const dy = pts[1].y - pts[0].y;
+        const dx = pts[1].x - pts[0].x, dy = pts[1].y - pts[0].y;
         const dist = Math.hypot(dx, dy);
 
-        const old = pinchStart.current.scale;
-        const next = clamp(old * (dist / pinchStart.current.dist), MIN_SCALE, MAX_SCALE);
-
-        // keep pinch center stable
-        const cx = pinchStart.current.cx;
-        const cy = pinchStart.current.cy;
-        const worldX = (cx - view.current.x) / old;
-        const worldY = (cy - view.current.y) / old;
-
-        view.current.scale = next;
-        view.current.x = cx - worldX * next;
-        view.current.y = cy - worldY * next;
+        const p = pinchRef.current;
+        const nextScale = clamp(p.startScale * (dist / p.dist), MIN_SCALE, MAX_SCALE);
+        view.current.scale = nextScale;
+        // keep the original world point under the pinch center fixed
+        view.current.x = p.cx - p.worldX * nextScale;
+        view.current.y = p.cy - p.worldY * nextScale;
       }
     };
+
     const onUp = (e: PointerEvent) => {
       pointers.current.delete(e.pointerId);
-      if (pointers.current.size < 2) pinchStart.current = null;
+      if (pointers.current.size < 2) pinchRef.current = null;
       dragging.current = false;
     };
 
@@ -293,16 +258,15 @@ export default function PixelGrid() {
     };
   }, []);
 
-  // UI helpers
+  // Button zoom (eased)
   const zoom = (dir: 1|-1) => {
-    const cont = containerRef.current!;
-    const rect = cont.getBoundingClientRect();
-    const cx = rect.width/2, cy = rect.height/2;
+    const cont = containerRef.current!; const r = cont.getBoundingClientRect();
+    const cx = r.width/2, cy = r.height/2;
     const old = view.current.scale;
     const targetScale = clamp(old * (dir === 1 ? 1.25 : 0.8), MIN_SCALE, MAX_SCALE);
     const worldX = (cx - view.current.x) / old;
     const worldY = (cy - view.current.y) / old;
-    easing.current = { active: true, targetScale, anchorCx: cx, anchorCy: cy, worldX, worldY };
+    easing.current = { targetScale, cx, cy, worldX, worldY };
   };
 
   return (
@@ -325,3 +289,4 @@ export default function PixelGrid() {
     </div>
   );
 }
+
