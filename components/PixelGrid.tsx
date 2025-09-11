@@ -11,13 +11,17 @@ export default function PixelGrid() {
   const contentRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
 
-  const target = useRef({ x: 0, y: 0, scale: 0.15 });
-  const view   = useRef({ x: 0, y: 0, scale: 0.15 });
+  // smooth state
+  const target = useRef({ x: 0, y: 0, scale: 0.18 });
+  const view   = useRef({ x: 0, y: 0, scale: 0.18 });
 
+  // drag and inertia
   const dragging = useRef(false);
   const dragStart = useRef({ x: 0, y: 0 });
   const viewStart = useRef({ x: 0, y: 0 });
+  const vel = useRef({ x: 0, y: 0 });
 
+  // pinch
   const pointers = useRef<Map<number,{x:number;y:number}>>(new Map());
   const pinchStart = useRef<{ dist:number; cx:number; cy:number; scale:number } | null>(null);
 
@@ -33,28 +37,35 @@ export default function PixelGrid() {
     { x: 3800, y: 2200, w: 240, h: 200, color: '#ddd6fe', label: 'Hot' },
   ];
 
+  // rAF
   useEffect(() => {
     let raf = 0;
     const tick = () => {
+      // inertia
+      if (!dragging.current) {
+        target.current.x += vel.current.x;
+        target.current.y += vel.current.y;
+        vel.current.x *= 0.92; vel.current.y *= 0.92;
+        if (Math.hypot(vel.current.x, vel.current.y) < 0.05) vel.current.x = vel.current.y = 0;
+      }
+
+      // smooth towards target
       view.current.x = lerp(view.current.x, target.current.x, 0.25);
       view.current.y = lerp(view.current.y, target.current.y, 0.25);
       view.current.scale = lerp(view.current.scale, target.current.scale, 0.2);
-      const el = contentRef.current;
-      const ov = overlayRef.current;
-      if (el) {
-        const t = `translate(${view.current.x}px, ${view.current.y}px) scale(${view.current.scale})`;
-        el.style.transform = t; el.style.transformOrigin = 'top left';
-      }
-      if (ov) {
-        const t = `translate(${view.current.x}px, ${view.current.y}px) scale(${view.current.scale})`;
-        ov.style.transform = t; ov.style.transformOrigin = 'top left';
-      }
+
+      const t = `translate(${view.current.x}px, ${view.current.y}px) scale(${view.current.scale})`;
+      const el = contentRef.current; const ov = overlayRef.current;
+      if (el) { el.style.transform = t; el.style.transformOrigin = 'top left'; }
+      if (ov) { ov.style.transform = t; ov.style.transformOrigin = 'top left'; }
+
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, []);
 
+  // wheel zoom to cursor
   useEffect(() => {
     const cont = containerRef.current!;
     const onWheel = (e: WheelEvent) => {
@@ -75,10 +86,12 @@ export default function PixelGrid() {
     return () => cont.removeEventListener('wheel', onWheel as any);
   }, []);
 
+  // mouse drag
   const onMouseDown = (e: React.MouseEvent) => {
     dragging.current = true;
     dragStart.current = { x: e.clientX, y: e.clientY };
     viewStart.current = { x: target.current.x, y: target.current.y };
+    vel.current = { x: 0, y: 0 };
   };
   const onMouseMove = (e: React.MouseEvent) => {
     if (!dragging.current) return;
@@ -86,11 +99,15 @@ export default function PixelGrid() {
     const dy = e.clientY - dragStart.current.y;
     target.current.x = viewStart.current.x + dx;
     target.current.y = viewStart.current.y + dy;
+    vel.current = { x: dx * 0.12, y: dy * 0.12 };
   };
   const endDrag = () => (dragging.current = false);
 
+  // pointer events for touch (pan + pinch)
   useEffect(() => {
     const cont = containerRef.current!;
+    cont.style.touchAction = 'none';
+
     const onDown = (e: PointerEvent) => {
       (e.target as Element).setPointerCapture?.(e.pointerId);
       pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -98,6 +115,7 @@ export default function PixelGrid() {
         dragging.current = true;
         dragStart.current = { x: e.clientX, y: e.clientY };
         viewStart.current = { x: target.current.x, y: target.current.y };
+        vel.current = { x: 0, y: 0 };
       } else if (pointers.current.size === 2) {
         const pts = Array.from(pointers.current.values());
         const dx = pts[1].x - pts[0].x;
@@ -116,6 +134,7 @@ export default function PixelGrid() {
         const dy = e.clientY - dragStart.current.y;
         target.current.x = viewStart.current.x + dx;
         target.current.y = viewStart.current.y + dy;
+        vel.current = { x: dx * 0.12, y: dy * 0.12 };
       } else if (pointers.current.size === 2 && pinchStart.current) {
         const pts = Array.from(pointers.current.values());
         const dx = pts[1].x - pts[0].x;
@@ -158,10 +177,25 @@ export default function PixelGrid() {
     height: GRID_SIZE,
   };
 
+  const zoom = (dir: 1|-1) => {
+    const cont = containerRef.current!;
+    const rect = cont.getBoundingClientRect();
+    const cx = rect.width/2, cy = rect.height/2;
+    const old = target.current.scale;
+    const next = clamp(old * (dir === 1 ? 1.25 : 0.8), MIN_SCALE, MAX_SCALE);
+    const worldX = (cx - target.current.x) / old;
+    const worldY = (cy - target.current.y) / old;
+    target.current.scale = next;
+    target.current.x = cx - worldX * next;
+    target.current.y = cy - worldY * next;
+  };
+
+  const center = () => { target.current = { x: 0, y: 0, scale: 0.18 }; };
+
   return (
     <div
       ref={containerRef}
-      className="absolute inset-0 bg-neutral-50 overflow-hidden touch-pan-x touch-pan-y select-none"
+      className="absolute inset-0 bg-neutral-50 overflow-hidden select-none"
       onMouseDown={onMouseDown}
       onMouseMove={onMouseMove}
       onMouseUp={endDrag}
@@ -180,6 +214,13 @@ export default function PixelGrid() {
             )}
           </div>
         ))}
+      </div>
+
+      {/* mobile-friendly controls */}
+      <div className="absolute right-3 bottom-3 flex gap-2">
+        <button onClick={() => zoom(-1)} className="px-3 py-2 rounded-xl2 border shadow-sm bg-white">−</button>
+        <button onClick={() => zoom(1)} className="px-3 py-2 rounded-xl2 border shadow-sm bg-white">+</button>
+        <button onClick={center} className="px-3 py-2 rounded-xl2 border shadow-sm bg-white">center</button>
       </div>
     </div>
   );

@@ -4,12 +4,11 @@
 
 :root { --bg: 255 255 255; }
 html, body { height: 100%; }
-body { background: rgb(var(--bg)); }
+body { background: rgb(var(--bg)); overscroll-behavior: none; }
 
-/* smooth scrolling & touch */
 * { -webkit-tap-highlight-color: transparent; }
 
-/* simple scrollbar */
+/* scrollbar */
 *::-webkit-scrollbar { height: 10px; width: 10px; }
 *::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 9999px; }
 *::-webkit-scrollbar-track { background: #f3f4f6; }
